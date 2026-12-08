@@ -106,8 +106,15 @@ func (c *Config) validate() error {
 			return fmt.Errorf("missing required env: %s", k)
 		}
 	}
-	if c.MaxFileSize <= 0 || c.MaxConcurrentUploads <= 0 || c.CleanupBatchSize <= 0 {
-		return fmt.Errorf("limits and batch sizes must be positive")
+	if c.MaxFileSize <= 0 ||
+		c.MaxImageFileSize <= 0 ||
+		c.MaxImagePixels <= 0 ||
+		c.MediumMaxEdge <= 0 ||
+		c.ThumbnailMaxEdge <= 0 ||
+		c.MaxConcurrentUploads <= 0 ||
+		c.MaxConcurrentImageProcessing <= 0 ||
+		c.CleanupBatchSize <= 0 {
+		return fmt.Errorf("limits, image edges, concurrency, and batch sizes must be positive")
 	}
 	return nil
 }

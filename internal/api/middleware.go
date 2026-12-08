@@ -72,3 +72,31 @@ func AuthMiddleware(verifier auth.Verifier, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), identity)))
 	})
 }
+
+// OptionalAuthMiddleware validates Bearer tokens when present and permits anonymous requests otherwise.
+func OptionalAuthMiddleware(verifier auth.Verifier, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		if authHeader == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !strings.HasPrefix(authHeader, "Bearer ") {
+			handlers.WriteError(w, http.StatusUnauthorized, "unauthorized", "Invalid authorization header")
+			return
+		}
+		token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		if token == "" {
+			handlers.WriteError(w, http.StatusUnauthorized, "unauthorized", "Empty bearer token")
+			return
+		}
+
+		identity, err := verifier.Verify(r.Context(), token)
+		if err != nil {
+			handlers.HandleServiceError(w, err)
+			return
+		}
+
+		next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), identity)))
+	})
+}

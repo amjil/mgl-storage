@@ -24,6 +24,7 @@ type CleanupWorkerConfig struct {
 type CleanupWorker struct {
 	storage     storage.Storage
 	fileRepo    *repository.FileRepository
+	variantRepo *repository.ImageVariantRepository
 	cleanupRepo *repository.CleanupTaskRepository
 	logger      *slog.Logger
 	cfg         CleanupWorkerConfig
@@ -32,6 +33,7 @@ type CleanupWorker struct {
 func NewCleanupWorker(
 	store storage.Storage,
 	fileRepo *repository.FileRepository,
+	variantRepo *repository.ImageVariantRepository,
 	cleanupRepo *repository.CleanupTaskRepository,
 	logger *slog.Logger,
 	cfg CleanupWorkerConfig,
@@ -45,13 +47,14 @@ func NewCleanupWorker(
 	return &CleanupWorker{
 		storage:     store,
 		fileRepo:    fileRepo,
+		variantRepo: variantRepo,
 		cleanupRepo: cleanupRepo,
 		logger:      logger,
 		cfg:         cfg,
 	}
 }
 
-// CleanTempFiles 清理超过 maxAge 的遗留临时文件；服务启动时传入 0 清理全部历史残留。
+// CleanTempFiles removes stale temporary files older than maxAge (0 removes all leftovers on startup).
 func (w *CleanupWorker) CleanTempFiles(maxAge time.Duration) {
 	entries, err := os.ReadDir(w.cfg.TempDir)
 	if err != nil {
@@ -128,6 +131,14 @@ func (w *CleanupWorker) runOnce(ctx context.Context) {
 					"error", err,
 				)
 			}
+			if w.variantRepo != nil {
+				if err := w.variantRepo.MarkDeletedByObjectKey(doneCtx, task.ObjectKey); err != nil {
+					w.logger.Warn("cleanup succeeded but failed to sync image variant status",
+						"object_key", task.ObjectKey,
+						"error", err,
+					)
+				}
+			}
 			if err := w.cleanupRepo.Complete(doneCtx, task.ID); err != nil {
 				w.logger.Error("failed to complete cleanup task",
 					"task_id", task.ID,
@@ -167,7 +178,7 @@ func retryDelayWithJitter(retryCount int, maxDelay time.Duration) time.Duration 
 	if delay > maxDelay {
 		delay = maxDelay
 	}
-	// 添加 ±20% 随机抖动，避免故障恢复时大量任务同时重试
+	// Apply +/-20% jitter to avoid synchronized retry storms when storage recovers.
 	jitterFactor := 0.8 + rand.Float64()*0.4
 	return time.Duration(float64(delay) * jitterFactor)
 }

@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	ErrForbidden  = errors.New("forbidden")
-	ErrInvalidApp = errors.New("invalid or unauthorized app")
+	ErrForbidden         = errors.New("forbidden")
+	ErrInvalidApp        = errors.New("invalid or unauthorized app")
+	ErrInvalidVisibility = errors.New("invalid visibility")
 )
 
 var validApps = map[string]struct{}{
@@ -20,13 +21,20 @@ var validApps = map[string]struct{}{
 	"dict":  {},
 }
 
+// Apps permitted by server-side policy to publish public images.
+var publicImageApps = map[string]struct{}{
+	"xamt":  {},
+	"nomio": {},
+	"dict":  {},
+}
+
 type Policy struct{}
 
 func NewPolicy() *Policy {
 	return &Policy{}
 }
 
-// ResolveApp 根据服务端已认证的 Identity 与可选的客户端提示确定合法 app_name。
+// ResolveApp determines the authorized app_name from the verified identity and optional client hint.
 func (p *Policy) ResolveApp(id *auth.Identity, requestedApp string) (string, error) {
 	if id == nil {
 		return "", ErrForbidden
@@ -34,7 +42,7 @@ func (p *Policy) ResolveApp(id *auth.Identity, requestedApp string) (string, err
 
 	reqApp := strings.ToLower(strings.TrimSpace(requestedApp))
 
-	// 客户端未显式指定时，仅当 Token 绑定唯一合法应用时自动采用
+	// Auto-select when the client omits X-App-Name and the token maps to a single valid app.
 	if reqApp == "" {
 		if len(id.AllowedApps) == 1 {
 			candidate := strings.ToLower(strings.TrimSpace(id.AllowedApps[0]))
@@ -57,11 +65,33 @@ func (p *Policy) ResolveApp(id *auth.Identity, requestedApp string) (string, err
 	return "", ErrForbidden
 }
 
+// ResolveImageVisibility enforces server-side visibility rules for image uploads.
+func (p *Policy) ResolveImageVisibility(id *auth.Identity, appName string, requested string) (string, error) {
+	if id == nil {
+		return "", ErrForbidden
+	}
+
+	vis := strings.ToLower(strings.TrimSpace(requested))
+	if vis == "" || vis == model.VisibilityPrivate {
+		return model.VisibilityPrivate, nil
+	}
+	if vis != model.VisibilityPublic {
+		return "", ErrInvalidVisibility
+	}
+
+	if id.IsAdmin {
+		return model.VisibilityPublic, nil
+	}
+	if _, ok := publicImageApps[appName]; ok {
+		return model.VisibilityPublic, nil
+	}
+	return "", ErrForbidden
+}
+
 func (p *Policy) CanReadFile(id *auth.Identity, appName string, f *model.File) error {
 	if id == nil || f == nil {
 		return ErrForbidden
 	}
-	// Phase 1 普通文件固定为 private，且严格按 app_name 隔离
 	if f.AppName != appName {
 		return ErrForbidden
 	}
@@ -79,6 +109,39 @@ func (p *Policy) CanDeleteFile(id *auth.Identity, appName string, f *model.File)
 		return ErrForbidden
 	}
 	if f.OwnerID == id.UserID || id.IsAdmin {
+		return nil
+	}
+	return ErrForbidden
+}
+
+// CanReadImage checks read access to an active image; public images allow anonymous access.
+func (p *Policy) CanReadImage(id *auth.Identity, appName string, img *model.Image) error {
+	if img == nil {
+		return ErrForbidden
+	}
+	if img.Visibility == model.VisibilityPublic {
+		return nil
+	}
+	if id == nil {
+		return auth.ErrUnauthenticated
+	}
+	if img.AppName != appName {
+		return ErrForbidden
+	}
+	if img.OwnerID == id.UserID || id.IsAdmin {
+		return nil
+	}
+	return ErrForbidden
+}
+
+func (p *Policy) CanDeleteImage(id *auth.Identity, appName string, img *model.Image) error {
+	if id == nil || img == nil {
+		return ErrForbidden
+	}
+	if img.AppName != appName {
+		return ErrForbidden
+	}
+	if img.OwnerID == id.UserID || id.IsAdmin {
 		return nil
 	}
 	return ErrForbidden

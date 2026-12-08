@@ -15,6 +15,7 @@ import (
 	"mgl-storage/internal/auth"
 	"mgl-storage/internal/authorization"
 	"mgl-storage/internal/config"
+	"mgl-storage/internal/media"
 	"mgl-storage/internal/repository"
 	"mgl-storage/internal/service"
 	"mgl-storage/internal/storage"
@@ -41,7 +42,7 @@ func main() {
 	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 1. 初始化 PostgreSQL 连接池
+	// 1. Initialize PostgreSQL pool.
 	dbPool, err := pgxpool.New(rootCtx, cfg.DatabaseURL)
 	if err != nil {
 		logger.Error("failed to create postgres pool", "error", err)
@@ -57,7 +58,7 @@ func main() {
 	}
 	pingCancel()
 
-	// 2. 初始化 SeaweedFS 对象存储（离线时不阻断服务启动）
+	// 2. Initialize SeaweedFS storage (keep running even if home node is offline).
 	store := storage.NewSeaweedFSStorage(storage.SeaweedFSConfig{
 		Endpoint:              cfg.S3Endpoint,
 		Region:                cfg.S3Region,
@@ -78,8 +79,10 @@ func main() {
 	}
 	s3PingCancel()
 
-	// 3. 装配各层模块
+	// 3. Wire repositories, media processor, services, and HTTP handlers.
 	fileRepo := repository.NewFileRepository(dbPool)
+	imageRepo := repository.NewImageRepository(dbPool)
+	variantRepo := repository.NewImageVariantRepository(dbPool)
 	cleanupRepo := repository.NewCleanupTaskRepository(dbPool)
 
 	verifier := auth.NewAmjilIDVerifier(auth.AmjilIDConfig{
@@ -98,20 +101,51 @@ func main() {
 		TempDir:              cfg.TempDir,
 	})
 
-	cleanupWorker := service.NewCleanupWorker(store, fileRepo, cleanupRepo, logger, service.CleanupWorkerConfig{
-		Interval:      cfg.CleanupInterval,
-		BatchSize:     cfg.CleanupBatchSize,
-		MaxRetryDelay: cfg.CleanupMaxRetryDelay,
-		TempDir:       cfg.TempDir,
-		TempFileTTL:   time.Hour,
+	mediaProcessor := media.NewProcessor(media.ProcessorConfig{
+		MaxPixels:        cfg.MaxImagePixels,
+		MediumMaxEdge:    cfg.MediumMaxEdge,
+		ThumbnailMaxEdge: cfg.ThumbnailMaxEdge,
+		WebPQuality:      media.DefaultWebPQuality,
+		TempDir:          cfg.TempDir,
 	})
-	// 启动时立即清理上次异常退出遗留的临时文件
+
+	imageSvc := service.NewImageService(
+		store,
+		imageRepo,
+		variantRepo,
+		cleanupRepo,
+		mediaProcessor,
+		policy,
+		logger,
+		service.ImageServiceConfig{
+			MaxImageFileSize:             cfg.MaxImageFileSize,
+			MaxConcurrentImageProcessing: cfg.MaxConcurrentImageProcessing,
+			ProcessTimeout:               60 * time.Second,
+			TempDir:                      cfg.TempDir,
+		},
+	)
+
+	cleanupWorker := service.NewCleanupWorker(
+		store,
+		fileRepo,
+		variantRepo,
+		cleanupRepo,
+		logger,
+		service.CleanupWorkerConfig{
+			Interval:      cfg.CleanupInterval,
+			BatchSize:     cfg.CleanupBatchSize,
+			MaxRetryDelay: cfg.CleanupMaxRetryDelay,
+			TempDir:       cfg.TempDir,
+			TempFileTTL:   time.Hour,
+		},
+	)
 	cleanupWorker.CleanTempFiles(0)
 	go cleanupWorker.Start(rootCtx)
 
 	fileHandler := handlers.NewFileHandler(fileSvc, logger, cfg.MaxFileSize)
+	imageHandler := handlers.NewImageHandler(imageSvc, logger, cfg.MaxImageFileSize)
 	healthHandler := handlers.NewHealthHandler(dbPool, store)
-	router := api.NewRouter(logger, verifier, fileHandler, healthHandler)
+	router := api.NewRouter(logger, verifier, fileHandler, imageHandler, healthHandler)
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),
