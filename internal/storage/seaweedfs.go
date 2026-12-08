@@ -173,7 +173,8 @@ func mapStorageError(op string, err error) error {
 	var respErr *smithyhttp.ResponseError
 	if errors.As(err, &respErr) {
 		code := respErr.HTTPStatusCode()
-		if code >= 500 || code == http.StatusRequestTimeout {
+		// status 0：连接拒绝/断连等未拿到有效 HTTP 响应
+		if code == 0 || code >= 500 || code == http.StatusRequestTimeout {
 			return fmt.Errorf("%w (%s): status %d", ErrUnavailable, op, code)
 		}
 		return fmt.Errorf("storage %s failed: status %d", op, code)

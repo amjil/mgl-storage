@@ -52,10 +52,22 @@ type FileServiceConfig struct {
 	TempDir              string
 }
 
+type FileMetadataStore interface {
+	Create(ctx context.Context, f *model.File) error
+	GetByID(ctx context.Context, id uuid.UUID) (*model.File, error)
+	MarkDeleting(ctx context.Context, id uuid.UUID) error
+	MarkDeleted(ctx context.Context, id uuid.UUID) error
+	MarkDeleteFailed(ctx context.Context, id uuid.UUID) error
+}
+
+type CleanupTaskEnqueuer interface {
+	Enqueue(ctx context.Context, objectKey string, lastErr string) error
+}
+
 type FileService struct {
 	storage     storage.Storage
-	fileRepo    *repository.FileRepository
-	cleanupRepo *repository.CleanupTaskRepository
+	fileRepo    FileMetadataStore
+	cleanupRepo CleanupTaskEnqueuer
 	policy      *authorization.Policy
 	logger      *slog.Logger
 
@@ -66,8 +78,8 @@ type FileService struct {
 
 func NewFileService(
 	store storage.Storage,
-	fileRepo *repository.FileRepository,
-	cleanupRepo *repository.CleanupTaskRepository,
+	fileRepo FileMetadataStore,
+	cleanupRepo CleanupTaskEnqueuer,
 	policy *authorization.Policy,
 	logger *slog.Logger,
 	cfg FileServiceConfig,
