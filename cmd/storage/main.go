@@ -10,11 +10,16 @@ import (
 	"syscall"
 	"time"
 
+	busclient "github.com/amjil/mgl-event-bus/pkg/client"
+	busconfig "github.com/amjil/mgl-event-bus/pkg/config"
+	busoutbox "github.com/amjil/mgl-event-bus/pkg/outbox"
+
 	"mgl-storage/internal/api"
 	"mgl-storage/internal/api/handlers"
 	"mgl-storage/internal/auth"
 	"mgl-storage/internal/authorization"
 	"mgl-storage/internal/config"
+	"mgl-storage/internal/events"
 	"mgl-storage/internal/grant"
 	"mgl-storage/internal/media"
 	"mgl-storage/internal/repository"
@@ -80,9 +85,55 @@ func main() {
 	}
 	s3PingCancel()
 
-	// 3. Wire repositories, media processor, services, and HTTP handlers.
-	fileRepo := repository.NewFileRepository(dbPool)
-	imageRepo := repository.NewImageRepository(dbPool)
+	// 3. Optional mgl-event-bus (outbox + messaging ref consumers).
+	var (
+		bus          *busclient.Client
+		outboxStore  *busoutbox.Store
+		outboxWorker *busoutbox.Worker
+		publisher    *events.Publisher
+	)
+
+	if cfg.EventBusEnabled {
+		outboxStore = busoutbox.NewStore(dbPool)
+
+		bus, err = busclient.Connect(busconfig.Config{
+			ServiceName: events.ServiceName,
+			URL:         cfg.EventBusURL,
+			Username:    cfg.EventBusUser,
+			Password:    cfg.EventBusPassword,
+			Token:       cfg.EventBusToken,
+			TLSCAFile:   cfg.EventBusTLSCA,
+			Logger:      logger,
+		})
+		if err != nil {
+			logger.Error("failed to connect mgl-event-bus", "error", err)
+			os.Exit(1)
+		}
+
+		outboxWorker, err = busoutbox.NewWorker(dbPool, bus, busoutbox.WorkerConfig{
+			ServiceName: events.ServiceName,
+			Logger:      logger,
+		})
+		if err != nil {
+			logger.Error("failed to init outbox worker", "error", err)
+			os.Exit(1)
+		}
+		go func() {
+			_ = outboxWorker.Run(rootCtx)
+		}()
+
+		refRepo := repository.NewObjectRefRepository()
+		if err := events.RegisterConsumers(rootCtx, bus, dbPool, refRepo, logger); err != nil {
+			logger.Error("failed to register event bus consumers", "error", err)
+			os.Exit(1)
+		}
+
+		publisher = events.NewPublisher(outboxStore, outboxWorker)
+	}
+
+	// 4. Wire repositories, media processor, services, and HTTP handlers.
+	fileRepo := repository.NewFileRepository(dbPool, outboxStore)
+	imageRepo := repository.NewImageRepository(dbPool, outboxStore)
 	variantRepo := repository.NewImageVariantRepository(dbPool)
 	cleanupRepo := repository.NewCleanupTaskRepository(dbPool)
 
@@ -125,6 +176,11 @@ func main() {
 			TempDir:                      cfg.TempDir,
 		},
 	)
+
+	if publisher != nil {
+		fileSvc.SetOutboxNotifier(publisher)
+		imageSvc.SetOutboxNotifier(publisher)
+	}
 
 	cleanupWorker := service.NewCleanupWorker(
 		store,
@@ -169,7 +225,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("mgl-storage listening", "addr", cfg.ListenAddr(), "env", cfg.AppEnv)
+		logger.Info("mgl-storage listening", "addr", cfg.ListenAddr(), "env", cfg.AppEnv, "event_bus", cfg.EventBusEnabled)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -188,6 +244,11 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", "error", err)
 		os.Exit(1)
+	}
+	if bus != nil {
+		if err := bus.Close(shutdownCtx); err != nil {
+			logger.Warn("event bus close warning", "error", err)
+		}
 	}
 	logger.Info("mgl-storage stopped cleanly")
 }

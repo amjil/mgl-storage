@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"mgl-storage/internal/model"
 
+	"github.com/amjil/mgl-event-bus/pkg/event"
+	"github.com/amjil/mgl-event-bus/pkg/outbox"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,11 +17,12 @@ import (
 var ErrNotFound = errors.New("record not found")
 
 type FileRepository struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	outboxStore *outbox.Store // optional; nil in unit tests or when event bus is disabled
 }
 
-func NewFileRepository(pool *pgxpool.Pool) *FileRepository {
-	return &FileRepository{pool: pool}
+func NewFileRepository(pool *pgxpool.Pool, outboxStore *outbox.Store) *FileRepository {
+	return &FileRepository{pool: pool, outboxStore: outboxStore}
 }
 
 func (r *FileRepository) Create(ctx context.Context, f *model.File) error {
@@ -77,19 +81,44 @@ func (r *FileRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.File
 }
 
 func (r *FileRepository) MarkDeleting(ctx context.Context, id uuid.UUID) error {
-	const query = `
-		UPDATE storage_files
-		SET status = 'deleting'
-		WHERE id = $1 AND status IN ('active', 'delete_failed')
-	`
-	tag, err := r.pool.Exec(ctx, query, id)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	defer tx.Rollback(ctx)
+
+	var ownerID uuid.UUID
+	var appName string
+	err = tx.QueryRow(ctx, `
+		UPDATE storage_files
+		SET status = 'deleting'
+		WHERE id = $1 AND status IN ('active', 'delete_failed')
+		RETURNING owner_id, app_name
+	`, id).Scan(&ownerID, &appName)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+
+	if r.outboxStore != nil {
+		evt, err := event.New("mgl.storage.object.deleted", "mgl-storage", 1, map[string]any{
+			"resource_type": "file",
+			"object_id":     id,
+			"owner_id":      ownerID,
+			"app_name":      appName,
+			"deleted_at":    time.Now().UTC().Format(time.RFC3339),
+		})
+		if err != nil {
+			return err
+		}
+		if err := r.outboxStore.Insert(ctx, tx, evt); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
 }
 
 func (r *FileRepository) MarkDeleted(ctx context.Context, id uuid.UUID) error {

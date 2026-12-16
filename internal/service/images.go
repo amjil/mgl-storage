@@ -68,13 +68,14 @@ type ImageResult struct {
 }
 
 type ImageService struct {
-	storage     storage.Storage
-	imageRepo   ImageMetadataStore
-	variantRepo ImageVariantStore
-	cleanupRepo CleanupTaskEnqueuer
-	processor   *media.Processor
-	policy      *authorization.Policy
-	logger      *slog.Logger
+	storage        storage.Storage
+	imageRepo      ImageMetadataStore
+	variantRepo    ImageVariantStore
+	cleanupRepo    CleanupTaskEnqueuer
+	processor      *media.Processor
+	policy         *authorization.Policy
+	logger         *slog.Logger
+	outboxNotifier OutboxNotifier
 
 	maxImageFileSize int64
 	processTimeout   time.Duration
@@ -108,6 +109,10 @@ func NewImageService(
 		tempDir:          cfg.TempDir,
 		processSem:       make(chan struct{}, cfg.MaxConcurrentImageProcessing),
 	}
+}
+
+func (s *ImageService) SetOutboxNotifier(n OutboxNotifier) {
+	s.outboxNotifier = n
 }
 
 func (s *ImageService) Upload(ctx context.Context, in UploadImageInput) (*ImageResult, error) {
@@ -451,6 +456,9 @@ func (s *ImageService) Delete(
 			return ErrImageNotFound
 		}
 		return fmt.Errorf("mark image deleting: %w", err)
+	}
+	if s.outboxNotifier != nil {
+		s.outboxNotifier.Notify()
 	}
 
 	var anyFailed, anyEnqueueFailed bool

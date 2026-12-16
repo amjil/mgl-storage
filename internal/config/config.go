@@ -53,6 +53,13 @@ type Config struct {
 	CleanupInterval      time.Duration
 	CleanupBatchSize     int
 	CleanupMaxRetryDelay time.Duration
+
+	EventBusEnabled  bool
+	EventBusURL      string
+	EventBusUser     string
+	EventBusPassword string
+	EventBusToken    string
+	EventBusTLSCA    string
 }
 
 func (c *Config) ListenAddr() string {
@@ -93,6 +100,12 @@ func Load() (*Config, error) {
 		CleanupInterval:              getEnvDuration("CLEANUP_INTERVAL", 30*time.Second),
 		CleanupBatchSize:             getEnvInt("CLEANUP_BATCH_SIZE", 50),
 		CleanupMaxRetryDelay:         getEnvDuration("CLEANUP_MAX_RETRY_DELAY", time.Hour),
+		EventBusEnabled:              getEnvBool("EVENT_BUS_ENABLED", false),
+		EventBusURL:                  getEnv("MGL_EVENT_BUS_ENDPOINT", "nats://127.0.0.1:4222"),
+		EventBusUser:                 getEnv("MGL_EVENT_BUS_USER", "mgl-storage"),
+		EventBusPassword:             strings.TrimSpace(os.Getenv("MGL_EVENT_BUS_PASSWORD")),
+		EventBusToken:                strings.TrimSpace(os.Getenv("MGL_EVENT_BUS_TOKEN")),
+		EventBusTLSCA:                strings.TrimSpace(os.Getenv("MGL_EVENT_BUS_TLS_CA")),
 	}
 
 	if err := cfg.validate(); err != nil {

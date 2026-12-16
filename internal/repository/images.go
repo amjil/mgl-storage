@@ -3,20 +3,24 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"mgl-storage/internal/model"
 
+	"github.com/amjil/mgl-event-bus/pkg/event"
+	"github.com/amjil/mgl-event-bus/pkg/outbox"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type ImageRepository struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	outboxStore *outbox.Store // optional; nil in unit tests or when event bus is disabled
 }
 
-func NewImageRepository(pool *pgxpool.Pool) *ImageRepository {
-	return &ImageRepository{pool: pool}
+func NewImageRepository(pool *pgxpool.Pool, outboxStore *outbox.Store) *ImageRepository {
+	return &ImageRepository{pool: pool, outboxStore: outboxStore}
 }
 
 // CreateWithVariants persists the logical image and all variants in a single transaction.
@@ -115,17 +119,19 @@ func (r *ImageRepository) MarkDeleting(ctx context.Context, id uuid.UUID) error 
 	}
 	defer tx.Rollback(ctx)
 
-	const imgQuery = `
+	var ownerID uuid.UUID
+	var appName string
+	err = tx.QueryRow(ctx, `
 		UPDATE storage_images
 		SET status = 'deleting'
 		WHERE id = $1 AND status IN ('active', 'delete_failed')
-	`
-	tag, err := tx.Exec(ctx, imgQuery, id)
+		RETURNING owner_id, app_name
+	`, id).Scan(&ownerID, &appName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
 	}
 
 	const varQuery = `
@@ -135,6 +141,22 @@ func (r *ImageRepository) MarkDeleting(ctx context.Context, id uuid.UUID) error 
 	`
 	if _, err := tx.Exec(ctx, varQuery, id); err != nil {
 		return err
+	}
+
+	if r.outboxStore != nil {
+		evt, err := event.New("mgl.storage.object.deleted", "mgl-storage", 1, map[string]any{
+			"resource_type": "image",
+			"object_id":     id,
+			"owner_id":      ownerID,
+			"app_name":      appName,
+			"deleted_at":    time.Now().UTC().Format(time.RFC3339),
+		})
+		if err != nil {
+			return err
+		}
+		if err := r.outboxStore.Insert(ctx, tx, evt); err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit(ctx)

@@ -65,12 +65,18 @@ type CleanupTaskEnqueuer interface {
 	Enqueue(ctx context.Context, objectKey string, lastErr string) error
 }
 
+// OutboxNotifier wakes the outbox relay worker after MarkDeleting commits.
+type OutboxNotifier interface {
+	Notify()
+}
+
 type FileService struct {
-	storage     storage.Storage
-	fileRepo    FileMetadataStore
-	cleanupRepo CleanupTaskEnqueuer
-	policy      *authorization.Policy
-	logger      *slog.Logger
+	storage        storage.Storage
+	fileRepo       FileMetadataStore
+	cleanupRepo    CleanupTaskEnqueuer
+	policy         *authorization.Policy
+	logger         *slog.Logger
+	outboxNotifier OutboxNotifier
 
 	maxFileSize int64
 	tempDir     string
@@ -95,6 +101,10 @@ func NewFileService(
 		tempDir:     cfg.TempDir,
 		uploadSem:   make(chan struct{}, cfg.MaxConcurrentUploads),
 	}
+}
+
+func (s *FileService) SetOutboxNotifier(n OutboxNotifier) {
+	s.outboxNotifier = n
 }
 
 func (s *FileService) Upload(
@@ -326,6 +336,9 @@ func (s *FileService) Delete(
 			return ErrFileNotFound
 		}
 		return fmt.Errorf("mark file deleting: %w", err)
+	}
+	if s.outboxNotifier != nil {
+		s.outboxNotifier.Notify()
 	}
 
 	if err := s.storage.Delete(ctx, f.ObjectKey); err != nil {
