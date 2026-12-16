@@ -171,3 +171,134 @@ func enqueueCleanupKeyTx(ctx context.Context, tx pgx.Tx, objectKey, reason strin
 	`, uuid.New(), objectKey, reason)
 	return err
 }
+
+type PurgedObject struct {
+	ResourceType string
+	ObjectID     uuid.UUID
+	AppName      string
+}
+
+// ScheduleUserPurgeTx marks all eligible files and images owned by ownerID as deleting
+// and enqueues their SeaweedFS object keys into storage_cleanup_tasks within the caller's tx.
+// When keepReferenced is true, objects that still have active cross-service references are preserved.
+func (r *ObjectRefRepository) ScheduleUserPurgeTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	ownerID uuid.UUID,
+	keepReferenced bool,
+) ([]PurgedObject, error) {
+	var purged []PurgedObject
+
+	// 1. Mark eligible storage_files as deleting and collect their keys.
+	fileQuery := `
+		UPDATE storage_files f
+		SET status = 'deleting'
+		WHERE f.owner_id = $1
+		  AND f.status IN ('active', 'delete_failed')
+	`
+	if keepReferenced {
+		fileQuery += `
+		  AND NOT EXISTS (
+			SELECT 1 FROM storage_object_refs r
+			WHERE r.resource_type = 'file'
+			  AND r.object_id = f.id
+			  AND r.status = 'active'
+		  )
+		`
+	}
+	fileQuery += ` RETURNING f.id, f.app_name, f.object_key`
+
+	fileRows, err := tx.Query(ctx, fileQuery, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	var keysToClean []string
+	for fileRows.Next() {
+		var id uuid.UUID
+		var appName, key string
+		if err := fileRows.Scan(&id, &appName, &key); err != nil {
+			fileRows.Close()
+			return nil, err
+		}
+		purged = append(purged, PurgedObject{ResourceType: "file", ObjectID: id, AppName: appName})
+		keysToClean = append(keysToClean, key)
+	}
+	fileRows.Close()
+	if err := fileRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 2. Mark eligible storage_images as deleting.
+	imgQuery := `
+		UPDATE storage_images i
+		SET status = 'deleting'
+		WHERE i.owner_id = $1
+		  AND i.status IN ('active', 'delete_failed')
+	`
+	if keepReferenced {
+		imgQuery += `
+		  AND NOT EXISTS (
+			SELECT 1 FROM storage_object_refs r
+			WHERE r.resource_type = 'image'
+			  AND r.object_id = i.id
+			  AND r.status = 'active'
+		  )
+		`
+	}
+	imgQuery += ` RETURNING i.id, i.app_name`
+
+	imgRows, err := tx.Query(ctx, imgQuery, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	var imgIDs []uuid.UUID
+	for imgRows.Next() {
+		var id uuid.UUID
+		var appName string
+		if err := imgRows.Scan(&id, &appName); err != nil {
+			imgRows.Close()
+			return nil, err
+		}
+		imgIDs = append(imgIDs, id)
+		purged = append(purged, PurgedObject{ResourceType: "image", ObjectID: id, AppName: appName})
+	}
+	imgRows.Close()
+	if err := imgRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 3. Mark variants of those images as deleting and collect their keys.
+	if len(imgIDs) > 0 {
+		varRows, err := tx.Query(ctx, `
+			UPDATE storage_image_variants
+			SET status = 'deleting'
+			WHERE image_id = ANY($1)
+			  AND status IN ('active', 'delete_failed')
+			RETURNING object_key
+		`, imgIDs)
+		if err != nil {
+			return nil, err
+		}
+		for varRows.Next() {
+			var key string
+			if err := varRows.Scan(&key); err != nil {
+				varRows.Close()
+				return nil, err
+			}
+			keysToClean = append(keysToClean, key)
+		}
+		varRows.Close()
+		if err := varRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	// 4. Enqueue all collected SeaweedFS keys for async deletion by CleanupWorker.
+	for _, key := range keysToClean {
+		if err := enqueueCleanupKeyTx(ctx, tx, key, "owner_account_deleted"); err != nil {
+			return nil, err
+		}
+	}
+
+	return purged, nil
+}

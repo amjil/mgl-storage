@@ -123,12 +123,18 @@ func main() {
 		}()
 
 		refRepo := repository.NewObjectRefRepository()
+		publisher = events.NewPublisher(outboxStore, outboxWorker)
+
 		if err := events.RegisterConsumers(rootCtx, bus, dbPool, refRepo, logger); err != nil {
 			logger.Error("failed to register event bus consumers", "error", err)
 			os.Exit(1)
 		}
-
-		publisher = events.NewPublisher(outboxStore, outboxWorker)
+		if err := events.RegisterIdentityConsumer(
+			rootCtx, bus, dbPool, refRepo, publisher, cfg.PurgeKeepReferenced, logger,
+		); err != nil {
+			logger.Error("failed to register identity deleted consumer", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	// 4. Wire repositories, media processor, services, and HTTP handlers.

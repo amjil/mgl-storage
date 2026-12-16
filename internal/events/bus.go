@@ -143,3 +143,68 @@ func RegisterConsumers(
 	}, handler)
 	return err
 }
+
+const identityDeletedConsumerName = "mgl-storage_identity_deleted"
+
+type userDeletedEvent struct {
+	UserID uuid.UUID `json:"user_id"`
+}
+
+// RegisterIdentityConsumer subscribes mgl-storage to mgl.identity.user.deleted for account purge cleanup.
+func RegisterIdentityConsumer(
+	ctx context.Context,
+	bus *busclient.Client,
+	pool *pgxpool.Pool,
+	refRepo *repository.ObjectRefRepository,
+	pub *Publisher,
+	keepReferenced bool,
+	logger *slog.Logger,
+) error {
+	idemStore := idempotency.NewStore(pool)
+
+	handler := idempotency.NewTransactionalHandler(
+		idemStore,
+		identityDeletedConsumerName,
+		logger,
+		func(ctx context.Context, tx pgx.Tx, evt event.Event) error {
+			var data userDeletedEvent
+			if err := evt.UnmarshalData(&data); err != nil {
+				return fmt.Errorf("%w: unmarshal user.deleted: %v", consumer.ErrPermanent, err)
+			}
+			if data.UserID == uuid.Nil {
+				return fmt.Errorf("%w: missing user_id", consumer.ErrPermanent)
+			}
+
+			purged, err := refRepo.ScheduleUserPurgeTx(ctx, tx, data.UserID, keepReferenced)
+			if err != nil {
+				return err
+			}
+
+			// If referenced objects were also purged, notify downstream apps via Outbox.
+			if !keepReferenced && pub != nil {
+				for _, obj := range purged {
+					if err := pub.EnqueueObjectDeleted(ctx, tx, obj.ResourceType, obj.ObjectID, data.UserID, obj.AppName); err != nil {
+						return err
+					}
+				}
+			}
+
+			if len(purged) > 0 {
+				logger.Info("scheduled user objects for cleanup after account purge",
+					"user_id", data.UserID,
+					"objects_count", len(purged),
+					"keep_referenced", keepReferenced,
+				)
+			}
+			return nil
+		},
+	)
+
+	_, err := bus.SubscribeDurable(ctx, consumer.Config{
+		Stream:         "MGL_IDENTITY",
+		DurableName:    identityDeletedConsumerName,
+		FilterSubjects: []string{"mgl.identity.user.deleted"},
+		Concurrency:    2,
+	}, handler)
+	return err
+}

@@ -60,6 +60,11 @@ type Config struct {
 	EventBusPassword string
 	EventBusToken    string
 	EventBusTLSCA    string
+
+	// PurgeKeepReferenced controls account-deletion cleanup:
+	// true (default) keeps objects still referenced by other services (e.g. messaging);
+	// false erases all owned objects and emits mgl.storage.object.deleted.
+	PurgeKeepReferenced bool
 }
 
 func (c *Config) ListenAddr() string {
@@ -106,6 +111,7 @@ func Load() (*Config, error) {
 		EventBusPassword:             strings.TrimSpace(os.Getenv("MGL_EVENT_BUS_PASSWORD")),
 		EventBusToken:                strings.TrimSpace(os.Getenv("MGL_EVENT_BUS_TOKEN")),
 		EventBusTLSCA:                strings.TrimSpace(os.Getenv("MGL_EVENT_BUS_TLS_CA")),
+		PurgeKeepReferenced:          getEnvBool("STORAGE_PURGE_KEEP_REFERENCED", true),
 	}
 
 	if err := cfg.validate(); err != nil {
