@@ -15,23 +15,30 @@ var (
 )
 
 var validApps = map[string]struct{}{
-	"xamt":  {},
-	"nomio": {},
-	"notes": {},
-	"dict":  {},
+	"xamt":    {},
+	"zangila": {},
+	"nomio":   {},
+	"notes":   {},
+	"dict":    {},
 }
 
 // Apps permitted by server-side policy to publish public images.
 var publicImageApps = map[string]struct{}{
-	"xamt":  {},
-	"nomio": {},
-	"dict":  {},
+	"xamt":    {},
+	"zangila": {},
+	"nomio":   {},
+	"dict":    {},
 }
 
 type Policy struct{}
 
 func NewPolicy() *Policy {
 	return &Policy{}
+}
+
+func (p *Policy) IsValidApp(appName string) bool {
+	_, ok := validApps[strings.ToLower(strings.TrimSpace(appName))]
+	return ok
 }
 
 // ResolveApp determines the authorized app_name from the verified identity and optional client hint.

@@ -12,6 +12,7 @@ import (
 
 	"mgl-storage/internal/auth"
 	"mgl-storage/internal/authorization"
+	"mgl-storage/internal/grant"
 	"mgl-storage/internal/media"
 	"mgl-storage/internal/model"
 	"mgl-storage/internal/repository"
@@ -334,6 +335,84 @@ func (s *ImageService) DownloadVariant(
 		return nil, nil, nil, err
 	}
 
+	return img, variant, rc, nil
+}
+
+func (s *ImageService) GetInfoByGrant(
+	ctx context.Context,
+	claims *grant.Claims,
+	imageID uuid.UUID,
+) (*ImageResult, error) {
+	if claims == nil || claims.ResourceType != grant.ResourceImage || claims.ObjectID != imageID {
+		return nil, authorization.ErrForbidden
+	}
+
+	img, err := s.imageRepo.GetByID(ctx, imageID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, ErrImageNotFound
+		}
+		return nil, err
+	}
+	if img.Status != model.StatusActive {
+		return nil, ErrImageNotFound
+	}
+
+	variants, err := s.variantRepo.ListByImageID(ctx, img.ID)
+	if err != nil {
+		return nil, err
+	}
+	activeVariants := make([]model.ImageVariant, 0, len(variants))
+	for _, v := range variants {
+		if v.Status == model.StatusActive {
+			activeVariants = append(activeVariants, v)
+		}
+	}
+	return &ImageResult{Image: img, Variants: activeVariants}, nil
+}
+
+func (s *ImageService) DownloadVariantByGrant(
+	ctx context.Context,
+	claims *grant.Claims,
+	imageID uuid.UUID,
+	variantType string,
+) (*model.Image, *model.ImageVariant, io.ReadCloser, error) {
+	if variantType != model.VariantMedium && variantType != model.VariantThumbnail {
+		return nil, nil, nil, ErrInvalidVariant
+	}
+	if claims == nil || claims.ResourceType != grant.ResourceImage || claims.ObjectID != imageID {
+		return nil, nil, nil, authorization.ErrForbidden
+	}
+
+	img, err := s.imageRepo.GetByID(ctx, imageID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, nil, nil, ErrImageNotFound
+		}
+		return nil, nil, nil, err
+	}
+	if img.Status != model.StatusActive {
+		return nil, nil, nil, ErrImageNotFound
+	}
+
+	variant, err := s.variantRepo.GetByImageAndType(ctx, img.ID, variantType)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, nil, nil, ErrImageNotFound
+		}
+		return nil, nil, nil, err
+	}
+	if variant.Status != model.StatusActive {
+		return nil, nil, nil, ErrImageNotFound
+	}
+
+	rc, err := s.storage.Get(ctx, variant.ObjectKey)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, nil, nil, ErrImageNotFound
+		}
+		return nil, nil, nil, err
+	}
 	return img, variant, rc, nil
 }
 

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"mgl-storage/internal/auth"
+	"mgl-storage/internal/grant"
+	"mgl-storage/internal/model"
 	"mgl-storage/internal/service"
 
 	"github.com/google/uuid"
@@ -86,12 +88,6 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
-	id, ok := auth.FromContext(r.Context())
-	if !ok {
-		WriteError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
 	fileID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid_file_id", "Invalid file ID")
@@ -101,7 +97,20 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 
-	f, rc, err := h.svc.Download(ctx, id, r.Header.Get("X-App-Name"), fileID)
+	var (
+		f  *model.File
+		rc io.ReadCloser
+	)
+	if claims, ok := grant.FromContext(r.Context()); ok {
+		f, rc, err = h.svc.DownloadByGrant(ctx, claims, fileID)
+	} else {
+		id, ok := auth.FromContext(r.Context())
+		if !ok {
+			WriteError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+			return
+		}
+		f, rc, err = h.svc.Download(ctx, id, r.Header.Get("X-App-Name"), fileID)
+	}
 	if err != nil {
 		HandleServiceError(w, err)
 		return
@@ -119,6 +128,7 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", f.FileSize))
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 
@@ -128,19 +138,23 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *FileHandler) GetInfo(w http.ResponseWriter, r *http.Request) {
-	id, ok := auth.FromContext(r.Context())
-	if !ok {
-		WriteError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-
 	fileID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid_file_id", "Invalid file ID")
 		return
 	}
 
-	f, err := h.svc.GetInfo(r.Context(), id, r.Header.Get("X-App-Name"), fileID)
+	var f *model.File
+	if claims, ok := grant.FromContext(r.Context()); ok {
+		f, err = h.svc.GetInfoByGrant(r.Context(), claims, fileID)
+	} else {
+		id, ok := auth.FromContext(r.Context())
+		if !ok {
+			WriteError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
+			return
+		}
+		f, err = h.svc.GetInfo(r.Context(), id, r.Header.Get("X-App-Name"), fileID)
+	}
 	if err != nil {
 		HandleServiceError(w, err)
 		return

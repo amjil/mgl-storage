@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -8,6 +9,9 @@ import (
 
 	"mgl-storage/internal/api/handlers"
 	"mgl-storage/internal/auth"
+	"mgl-storage/internal/grant"
+
+	"github.com/google/uuid"
 )
 
 type statusRecorder struct {
@@ -98,5 +102,65 @@ func OptionalAuthMiddleware(verifier auth.Verifier, next http.Handler) http.Hand
 		}
 
 		next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), identity)))
+	})
+}
+
+// InternalServiceAuthMiddleware authenticates service-to-service calls using X-Service-Name and X-Service-Token.
+func InternalServiceAuthMiddleware(serviceTokens map[string]string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(serviceTokens) == 0 {
+			handlers.WriteError(w, http.StatusServiceUnavailable, "internal_auth_unconfigured", "Internal API is disabled")
+			return
+		}
+
+		svcName := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Service-Name")))
+		svcToken := strings.TrimSpace(r.Header.Get("X-Service-Token"))
+		expected, ok := serviceTokens[svcName]
+		if !ok || svcToken == "" || subtle.ConstantTimeCompare([]byte(svcToken), []byte(expected)) != 1 {
+			handlers.WriteError(w, http.StatusUnauthorized, "unauthorized_service", "Invalid service credentials")
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// AuthOrGrantMiddleware accepts a signed short-lived grant token (?grant= or X-Storage-Grant);
+// otherwise it falls back to standard Bearer auth (required or optional).
+func AuthOrGrantMiddleware(
+	verifier auth.Verifier,
+	grantVerifier *grant.Verifier,
+	resourceType string,
+	allowAnonymous bool,
+	next http.Handler,
+) http.Handler {
+	fallback := AuthMiddleware(verifier, next)
+	if allowAnonymous {
+		fallback = OptionalAuthMiddleware(verifier, next)
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimSpace(r.URL.Query().Get("grant"))
+		if token == "" {
+			token = strings.TrimSpace(r.Header.Get("X-Storage-Grant"))
+		}
+		if token == "" {
+			fallback.ServeHTTP(w, r)
+			return
+		}
+
+		objID, err := uuid.Parse(r.PathValue("id"))
+		if err != nil {
+			handlers.WriteError(w, http.StatusBadRequest, "invalid_object_id", "Invalid object ID")
+			return
+		}
+
+		claims, err := grantVerifier.Verify(token, resourceType, objID)
+		if err != nil {
+			handlers.WriteError(w, http.StatusUnauthorized, "invalid_grant", "Invalid or expired grant token")
+			return
+		}
+
+		next.ServeHTTP(w, r.WithContext(grant.WithClaims(r.Context(), claims)))
 	})
 }

@@ -15,6 +15,7 @@ import (
 	"mgl-storage/internal/auth"
 	"mgl-storage/internal/authorization"
 	"mgl-storage/internal/config"
+	"mgl-storage/internal/grant"
 	"mgl-storage/internal/media"
 	"mgl-storage/internal/repository"
 	"mgl-storage/internal/service"
@@ -142,10 +143,22 @@ func main() {
 	cleanupWorker.CleanTempFiles(0)
 	go cleanupWorker.Start(rootCtx)
 
+	grantVerifier := grant.NewVerifier(cfg.GrantSecret)
+	internalHandler := handlers.NewInternalObjectHandler(fileRepo, imageRepo, variantRepo, policy, logger)
+
 	fileHandler := handlers.NewFileHandler(fileSvc, logger, cfg.MaxFileSize)
 	imageHandler := handlers.NewImageHandler(imageSvc, logger, cfg.MaxImageFileSize)
 	healthHandler := handlers.NewHealthHandler(dbPool, store)
-	router := api.NewRouter(logger, verifier, fileHandler, imageHandler, healthHandler)
+	router := api.NewRouter(
+		logger,
+		verifier,
+		grantVerifier,
+		cfg.InternalServiceTokens,
+		fileHandler,
+		imageHandler,
+		internalHandler,
+		healthHandler,
+	)
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),

@@ -23,6 +23,12 @@ type Config struct {
 	// 格式: clientUUID:xamt,otherUUID:nomio
 	AmjilIDClientAppMap map[string]string
 
+	// InternalServiceTokens: service_name -> shared secret for X-Service-Name/X-Service-Token.
+	// Format: serviceA:secretA,serviceB:secretB
+	InternalServiceTokens map[string]string
+	// GrantSecret is the HMAC key used to verify short-lived storage grant tokens.
+	GrantSecret string
+
 	S3Endpoint              string
 	S3Region                string
 	S3Bucket                string
@@ -64,6 +70,8 @@ func Load() (*Config, error) {
 		AmjilIDClientID:              strings.TrimSpace(os.Getenv("AMJIL_ID_CLIENT_ID")),
 		AmjilIDClientSecret:          strings.TrimSpace(os.Getenv("AMJIL_ID_CLIENT_SECRET")),
 		AmjilIDClientAppMap:          parseClientAppMap(os.Getenv("AMJIL_ID_CLIENT_APP_MAP")),
+		InternalServiceTokens:        parseServiceTokenMap(os.Getenv("INTERNAL_SERVICE_TOKENS")),
+		GrantSecret:                  strings.TrimSpace(os.Getenv("STORAGE_GRANT_SECRET")),
 		S3Endpoint:                   strings.TrimRight(strings.TrimSpace(os.Getenv("S3_ENDPOINT")), "/"),
 		S3Region:                     getEnv("S3_REGION", "us-east-1"),
 		S3Bucket:                     strings.TrimSpace(os.Getenv("S3_BUCKET")),
@@ -196,6 +204,27 @@ func parseClientAppMap(raw string) map[string]string {
 			continue
 		}
 		out[clientID] = app
+	}
+	return out
+}
+
+// parseServiceTokenMap parses "serviceA:secretA,serviceB:secretB".
+func parseServiceTokenMap(raw string) map[string]string {
+	out := make(map[string]string)
+	for _, part := range strings.Split(strings.TrimSpace(raw), ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, token, ok := strings.Cut(part, ":")
+		if !ok {
+			continue
+		}
+		name = strings.ToLower(strings.TrimSpace(name))
+		token = strings.TrimSpace(token)
+		if name != "" && token != "" {
+			out[name] = token
+		}
 	}
 	return out
 }

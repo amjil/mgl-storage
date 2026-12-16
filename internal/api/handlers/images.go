@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mgl-storage/internal/auth"
+	"mgl-storage/internal/grant"
 	"mgl-storage/internal/model"
 	"mgl-storage/internal/service"
 
@@ -156,12 +157,21 @@ func (h *ImageHandler) serveVariant(w http.ResponseWriter, r *http.Request, vari
 		return
 	}
 
-	id, _ := auth.FromContext(r.Context())
-
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 
-	img, variant, rc, err := h.svc.DownloadVariant(ctx, id, r.Header.Get("X-App-Name"), imageID, variantType)
+	var (
+		img     *model.Image
+		variant *model.ImageVariant
+		rc      io.ReadCloser
+	)
+	claims, viaGrant := grant.FromContext(r.Context())
+	if viaGrant {
+		img, variant, rc, err = h.svc.DownloadVariantByGrant(ctx, claims, imageID, variantType)
+	} else {
+		id, _ := auth.FromContext(r.Context())
+		img, variant, rc, err = h.svc.DownloadVariant(ctx, id, r.Header.Get("X-App-Name"), imageID, variantType)
+	}
 	if err != nil {
 		HandleServiceError(w, err)
 		return
@@ -171,7 +181,10 @@ func (h *ImageHandler) serveVariant(w http.ResponseWriter, r *http.Request, vari
 	w.Header().Set("Content-Type", variant.MimeType)
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", variant.FileSize))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if img.Visibility == model.VisibilityPublic {
+	if viaGrant {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else if img.Visibility == model.VisibilityPublic {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -194,9 +207,13 @@ func (h *ImageHandler) GetInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, _ := auth.FromContext(r.Context())
-
-	res, err := h.svc.GetInfo(r.Context(), id, r.Header.Get("X-App-Name"), imageID)
+	var res *service.ImageResult
+	if claims, ok := grant.FromContext(r.Context()); ok {
+		res, err = h.svc.GetInfoByGrant(r.Context(), claims, imageID)
+	} else {
+		id, _ := auth.FromContext(r.Context())
+		res, err = h.svc.GetInfo(r.Context(), id, r.Header.Get("X-App-Name"), imageID)
+	}
 	if err != nil {
 		HandleServiceError(w, err)
 		return

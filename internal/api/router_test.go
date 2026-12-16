@@ -20,6 +20,7 @@ import (
 	"mgl-storage/internal/api/handlers"
 	"mgl-storage/internal/auth"
 	"mgl-storage/internal/authorization"
+	"mgl-storage/internal/grant"
 	"mgl-storage/internal/media"
 	"mgl-storage/internal/model"
 	"mgl-storage/internal/repository"
@@ -273,8 +274,11 @@ func TestImageHTTPFlow_PublicAndPrivateCaching(t *testing.T) {
 	router := api.NewRouter(
 		logger,
 		verifier,
+		grant.NewVerifier(""),
+		nil,
 		handlers.NewFileHandler(nil, logger, 10*1024*1024),
 		handlers.NewImageHandler(imageSvc, logger, 10*1024*1024),
+		nil,
 		handlers.NewHealthHandler(stubDBPinger{}, store),
 	)
 

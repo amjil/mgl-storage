@@ -18,6 +18,7 @@ import (
 
 	"mgl-storage/internal/auth"
 	"mgl-storage/internal/authorization"
+	"mgl-storage/internal/grant"
 	"mgl-storage/internal/model"
 	"mgl-storage/internal/repository"
 	"mgl-storage/internal/storage"
@@ -239,6 +240,48 @@ func (s *FileService) Download(
 	fileID uuid.UUID,
 ) (*model.File, io.ReadCloser, error) {
 	f, err := s.GetInfo(ctx, id, requestedApp, fileID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rc, err := s.storage.Get(ctx, f.ObjectKey)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, nil, ErrFileNotFound
+		}
+		return nil, nil, err
+	}
+	return f, rc, nil
+}
+
+func (s *FileService) GetInfoByGrant(
+	ctx context.Context,
+	claims *grant.Claims,
+	fileID uuid.UUID,
+) (*model.File, error) {
+	if claims == nil || claims.ResourceType != grant.ResourceFile || claims.ObjectID != fileID {
+		return nil, authorization.ErrForbidden
+	}
+
+	f, err := s.fileRepo.GetByID(ctx, fileID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, ErrFileNotFound
+		}
+		return nil, err
+	}
+	if f.Status != model.StatusActive {
+		return nil, ErrFileNotFound
+	}
+	return f, nil
+}
+
+func (s *FileService) DownloadByGrant(
+	ctx context.Context,
+	claims *grant.Claims,
+	fileID uuid.UUID,
+) (*model.File, io.ReadCloser, error) {
+	f, err := s.GetInfoByGrant(ctx, claims, fileID)
 	if err != nil {
 		return nil, nil, err
 	}
