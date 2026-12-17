@@ -109,6 +109,7 @@ func TestInternalObjectsVerify_AndServiceAuth(t *testing.T) {
 		&stubVerifier{},
 		grant.NewVerifier("grant-secret-32-bytes-minimum-key"),
 		map[string]string{"mgl-messaging": "svc-secret-123"},
+		nil,
 		handlers.NewFileHandler(nil, logger, 10<<20),
 		handlers.NewImageHandler(nil, logger, 10<<20),
 		internalH,

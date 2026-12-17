@@ -14,6 +14,7 @@ func NewRouter(
 	verifier auth.Verifier,
 	grantVerifier *grant.Verifier,
 	internalServiceTokens map[string]string,
+	allowedOrigins []string,
 	fileHandler *handlers.FileHandler,
 	imageHandler *handlers.ImageHandler,
 	internalHandler *handlers.InternalObjectHandler,
@@ -54,5 +55,11 @@ func NewRouter(
 		)
 	}
 
-	return RecoverMiddleware(logger, LoggingMiddleware(logger, mux))
+	return RecoverMiddleware(
+		logger,
+		LoggingMiddleware(
+			logger,
+			CORSMiddleware(allowedOrigins, mux),
+		),
+	)
 }

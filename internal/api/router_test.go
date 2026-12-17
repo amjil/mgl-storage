@@ -276,6 +276,7 @@ func TestImageHTTPFlow_PublicAndPrivateCaching(t *testing.T) {
 		verifier,
 		grant.NewVerifier(""),
 		nil,
+		nil,
 		handlers.NewFileHandler(nil, logger, 10*1024*1024),
 		handlers.NewImageHandler(imageSvc, logger, 10*1024*1024),
 		nil,

@@ -28,6 +28,8 @@ type Config struct {
 	InternalServiceTokens map[string]string
 	// GrantSecret is the HMAC key used to verify short-lived storage grant tokens.
 	GrantSecret string
+	// CORSAllowedOrigins lists browser origins allowed for CORS (empty = deny cross-origin).
+	CORSAllowedOrigins []string
 
 	S3Endpoint              string
 	S3Region                string
@@ -84,6 +86,7 @@ func Load() (*Config, error) {
 		AmjilIDClientAppMap:          parseClientAppMap(os.Getenv("AMJIL_ID_CLIENT_APP_MAP")),
 		InternalServiceTokens:        parseServiceTokenMap(os.Getenv("INTERNAL_SERVICE_TOKENS")),
 		GrantSecret:                  strings.TrimSpace(os.Getenv("STORAGE_GRANT_SECRET")),
+		CORSAllowedOrigins:           parseCSVList(os.Getenv("CORS_ALLOWED_ORIGINS")),
 		S3Endpoint:                   strings.TrimRight(strings.TrimSpace(os.Getenv("S3_ENDPOINT")), "/"),
 		S3Region:                     getEnv("S3_REGION", "us-east-1"),
 		S3Bucket:                     strings.TrimSpace(os.Getenv("S3_BUCKET")),
@@ -243,6 +246,22 @@ func parseServiceTokenMap(raw string) map[string]string {
 		token = strings.TrimSpace(token)
 		if name != "" && token != "" {
 			out[name] = token
+		}
+	}
+	return out
+}
+
+// parseCSVList splits a comma-separated environment value into trimmed non-empty entries.
+func parseCSVList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, strings.TrimRight(v, "/"))
 		}
 	}
 	return out

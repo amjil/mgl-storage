@@ -164,3 +164,77 @@ func AuthOrGrantMiddleware(
 		next.ServeHTTP(w, r.WithContext(grant.WithClaims(r.Context(), claims)))
 	})
 }
+
+const (
+	corsAllowedMethods = "GET, POST, DELETE, OPTIONS"
+	corsAllowedHeaders = "Authorization, Content-Type, X-App-Name, X-Storage-Grant"
+	corsExposedHeaders = "Content-Disposition, Content-Length, Content-Type"
+	corsMaxAge         = "600"
+)
+
+// CORSMiddleware handles browser CORS headers and OPTIONS preflight requests for public /api/ routes.
+// Internal /internal/ routes are intentionally excluded from CORS.
+func CORSMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
+	allowAll := false
+	exactAllowed := make(map[string]struct{}, len(allowedOrigins))
+	for _, origin := range allowedOrigins {
+		o := strings.TrimRight(strings.TrimSpace(origin), "/")
+		if o == "" {
+			continue
+		}
+		if o == "*" {
+			allowAll = true
+			continue
+		}
+		exactAllowed[o] = struct{}{}
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Never expose internal service-to-service endpoints to browser CORS.
+		if strings.HasPrefix(r.URL.Path, "/internal/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+		if origin == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		isPreflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+		w.Header().Add("Vary", "Origin")
+		if isPreflight {
+			w.Header().Add("Vary", "Access-Control-Request-Method")
+			w.Header().Add("Vary", "Access-Control-Request-Headers")
+		}
+
+		_, exactMatch := exactAllowed[origin]
+		if !allowAll && !exactMatch {
+			if isPreflight {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if allowAll && !exactMatch {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		} else {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		}
+		w.Header().Set("Access-Control-Expose-Headers", corsExposedHeaders)
+
+		if isPreflight {
+			w.Header().Set("Access-Control-Allow-Methods", corsAllowedMethods)
+			w.Header().Set("Access-Control-Allow-Headers", corsAllowedHeaders)
+			w.Header().Set("Access-Control-Max-Age", corsMaxAge)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}

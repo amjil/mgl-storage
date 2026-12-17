@@ -216,6 +216,7 @@ func main() {
 		verifier,
 		grantVerifier,
 		cfg.InternalServiceTokens,
+		cfg.CORSAllowedOrigins,
 		fileHandler,
 		imageHandler,
 		internalHandler,
